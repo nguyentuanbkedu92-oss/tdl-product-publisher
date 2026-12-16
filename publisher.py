@@ -17,7 +17,7 @@ for i,row in enumerate(rows,2):
  if len(row)<4 or (len(row)>5 and row[5].strip() in ('DONE','DA_DANG')): continue
  web,cat,name,img=row[0].strip(),row[1].strip(),row[2].strip(),row[3].split()[0]
  price=row[4].strip() if len(row)>4 else ''
- print('row',i,web,name)
+ print('row',i,web,name,flush=True)
  if web not in sites:
   sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:WEB {web} sites={list(sites)[:5]}']]}).execute(); continue
  base,user,pw=sites[web]; base=base if base.startswith('http') else 'https://'+base; auth=(user,pw)
@@ -33,7 +33,7 @@ for i,row in enumerate(rows,2):
   data={'name':name,'type':'simple','status':'publish','sku':sku,'description':desc,'short_description':f'{name}. Liên hệ báo giá: 0986.474.671.','images':[{'src':img,'alt':name,'name':name}]}
   if cid: data['categories']=[{'id':cid}]
   if price: data['regular_price']=re.sub(r'[^0-9]','',price)
-  r=requests.post(f'{base}/wp-json/wc/v3/products',json=data,auth=auth,timeout=60)
+  r=requests.post(f'{base}/wp-json/wc/v3/products',json=data,auth=auth,timeout=90)
   if r.status_code>=300:
    sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:{r.status_code}']]}).execute(); continue
   link=r.json()['permalink']
