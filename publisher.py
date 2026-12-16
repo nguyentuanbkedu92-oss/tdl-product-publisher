@@ -10,8 +10,8 @@ def slug(s):
  s=unicodedata.normalize('NFD',s).encode('ascii','ignore').decode().lower(); return re.sub(r'[^a-z0-9]+','-',s).strip('-')[:80]
 sites={}
 for r in vals(ARTICLE_SHEET,'Cấu_hình!A2:Z'):
- if len(r)>4:
-  for k in r[:3]: sites[k.strip().replace('https://','').replace('http://','').rstrip('/')]=(r[2].strip(),r[3].strip(),r[4].strip())
+ if len(r)>5:
+  for k in r[:4]: sites[k.strip().replace('https://','').replace('http://','').rstrip('/').replace('/wp-json/wp/v2','')]=(r[2].strip(),r[4].strip(),r[5].strip())
 rows=vals(PRODUCT_SHEET,'Nhap_Nhanh!A2:F')
 for i,row in enumerate(rows,2):
  if len(row)<4 or (len(row)>5 and row[5].strip() in ('DONE','DA_DANG')): continue
