@@ -10,14 +10,17 @@ def slug(s):
  s=unicodedata.normalize('NFD',s).encode('ascii','ignore').decode().lower(); return re.sub(r'[^a-z0-9]+','-',s).strip('-')[:80]
 sites={}
 for r in vals(ARTICLE_SHEET,'Cấu_hình!A2:Z'):
- if len(r)>4: sites[r[1].strip()]=(r[2].strip(),r[3].strip(),r[4].strip())
+ if len(r)>4:
+  for k in r[:3]: sites[k.strip().replace('https://','').replace('http://','').rstrip('/')]=(r[2].strip(),r[3].strip(),r[4].strip())
 rows=vals(PRODUCT_SHEET,'Nhap_Nhanh!A2:F')
 for i,row in enumerate(rows,2):
  if len(row)<4 or (len(row)>5 and row[5].strip() in ('DONE','DA_DANG')): continue
  web,cat,name,img=row[0].strip(),row[1].strip(),row[2].strip(),row[3].split()[0]
  price=row[4].strip() if len(row)>4 else ''
- if web not in sites: continue
- base,user,pw=sites[web]; auth=(user,pw)
+ print('row',i,web,name)
+ if web not in sites:
+  sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:WEB {web} sites={list(sites)[:5]}']]}).execute(); continue
+ base,user,pw=sites[web]; base=base if base.startswith('http') else 'https://'+base; auth=(user,pw)
  sku=slug(name).upper()[:40]
  # dedup by slug
  ex=requests.get(f'{base}/wp-json/wc/v3/products',params={'slug':slug(name)},auth=auth,timeout=30).json()
@@ -26,7 +29,7 @@ for i,row in enumerate(rows,2):
  else:
   cats=requests.get(f'{base}/wp-json/wc/v3/products/categories',params={'search':cat,'per_page':20},auth=auth,timeout=30).json()
   cid=next((c['id'] for c in cats if c['name'].lower()==cat.lower()),cats[0]['id'] if cats else None)
-  desc=f"<h2>Tổng quan</h2><p>{name} chính hãng, được Thành Đạt LED cung cấp cho dự án chiếu sáng.</p><h2>Thông số kỹ thuật</h2><p>{name}</p><h2>Ứng dụng</h2><p>Phù hợp hệ thống chiếu sáng LED công nghiệp và dân dụng.</p><h2>Liên hệ báo giá</h2><p>Hotline/Zalo: 0986.474.671. Địa chỉ: 938 đường Quang Trung, P. Yên Nghĩa, TP Hà Nội.</p>"
+  desc=f"<p><img src='{img}' alt='{name}' title='{name}' loading='lazy'></p><h2>Tổng quan</h2><p>{name} chính hãng, được Thành Đạt LED cung cấp cho dự án chiếu sáng.</p><h2>Thông số kỹ thuật</h2><p>{name}</p><h2>Ứng dụng</h2><p>Phù hợp hệ thống chiếu sáng LED công nghiệp và dân dụng.</p><h2>Liên hệ báo giá</h2><p>Hotline/Zalo: 0986.474.671. Địa chỉ: 938 đường Quang Trung, P. Yên Nghĩa, TP Hà Nội.</p>"
   data={'name':name,'type':'simple','status':'publish','sku':sku,'description':desc,'short_description':f'{name}. Liên hệ báo giá: 0986.474.671.','images':[{'src':img,'alt':name,'name':name}]}
   if cid: data['categories']=[{'id':cid}]
   if price: data['regular_price']=re.sub(r'[^0-9]','',price)
