@@ -38,9 +38,9 @@ for i,row in enumerate(rows,2):
   if cid: data['categories']=[{'id':cid}]
   if price: data['regular_price']=re.sub(r'[^0-9]','',price)
   r=requests.post(f'{base}/wp-json/wc/v3/products',json=data,auth=auth,timeout=90)
-   if r.status_code>=300:
-    sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:{r.status_code}']]}).execute(); continue
-   link=r.json()['permalink']
- sh.values().append(spreadsheetId=PRODUCT_SHEET,range='San_Pham!A:N',valueInputOption='RAW',body={'values':[[web,cat,name,sku,price,'',img,'','','',name,'DONE',link,'']]}).execute()
+  if r.status_code>=300:
+   sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:{r.status_code}']]}).execute(); continue
+  link=r.json()['permalink']
+sh.values().append(spreadsheetId=PRODUCT_SHEET,range='San_Pham!A:N',valueInputOption='RAW',body={'values':[[web,cat,name,sku,price,'',img,'','','',name,'DONE',link,'']]}).execute()
  sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[['DONE']]}).execute()
  print(name,link)
