@@ -41,6 +41,6 @@ for i,row in enumerate(rows,2):
   if r.status_code>=300:
    sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:{r.status_code}']]}).execute(); continue
   link=r.json()['permalink']
-sh.values().append(spreadsheetId=PRODUCT_SHEET,range='San_Pham!A:N',valueInputOption='RAW',body={'values':[[web,cat,name,sku,price,'',img,'','','',name,'DONE',link,'']]}).execute()
+ sh.values().append(spreadsheetId=PRODUCT_SHEET,range='San_Pham!A:N',valueInputOption='RAW',body={'values':[[web,cat,name,sku,price,'',img,'','','',name,'DONE',link,'']]}).execute()
  sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[['DONE']]}).execute()
  print(name,link)
