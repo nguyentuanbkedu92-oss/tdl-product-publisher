@@ -1,0 +1,19 @@
+name: Dang san pham TDL
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '22,52 * * * *'
+concurrency: tdl-products
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -r requirements.txt
+      - run: python publisher.py
+        env:
+          PRODUCT_SHEET_ID: ${{ secrets.PRODUCT_SHEET_ID }}
+          ARTICLE_SHEET_ID: ${{ secrets.ARTICLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
