@@ -27,7 +27,7 @@ for i,row in enumerate(rows,2):
  base,user,pw=sites[web]; base=base if base.startswith('http') else 'https://'+base; auth=(user,pw)
  sku=slug(name).upper()[:40]
  # dedup by slug
- ex=requests.get(f'{base}/wp-json/wc/v3/products',params={'slug':slug(name)},auth=auth,timeout=30,headers={'User-Agent':'Mozilla/5.0'}).json()
+ ex=requests.get(f'{base}/wp-json/wc/v3/products',params={'search':name},auth=auth,timeout=30,headers={'User-Agent':'Mozilla/5.0'}).json()
  if isinstance(ex,list) and ex:
   link=ex[0]['permalink']
  else:
