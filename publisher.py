@@ -23,6 +23,18 @@ PRODUCT_SHEET = os.environ['PRODUCT_SHEET_ID']
 ARTICLE_SHEET = os.environ['ARTICLE_SHEET_ID']
 HOTLINE = '0986474671'
 MAX_PER_RUN = 6
+EVENT = os.environ.get('GITHUB_EVENT_NAME','')
+MANUAL = EVENT in ('workflow_dispatch','push')  # Đẩy ngay tay: chạy luôn, không chờ khung giờ
+def run_opts():
+    limit=int(os.environ.get('INPUT_LIMIT') or MAX_PER_RUN)
+    only=int(os.environ.get('INPUT_ONLY_ROW') or 0)
+    if EVENT=='push' and os.path.exists('run-now.txt'):
+        for line in open('run-now.txt'):
+            if '=' in line:
+                kk,vv=line.strip().split('=',1)
+                if kk=='limit': limit=int(vv or limit)
+                if kk=='row': only=int(vv or 0)
+    return max(1,min(limit,MAX_PER_RUN)), only
 TZ = ZoneInfo('Asia/Ho_Chi_Minh')
 
 creds = service_account.Credentials.from_service_account_info(
@@ -126,6 +138,7 @@ def call_ai(keys, name, cat, price):
             if data.get('desc') and data.get('short'):
                 mark_key(k)
                 print(f"AI ok {k['provider']} {k['model']}", flush=True)
+                data['_provider']=k['provider']; data['_model']=k['model']
                 return data
         except Exception as e:
             print(f"AI loi {k['provider']} row{k['row']}: {str(e)[:200]}", flush=True)
@@ -138,8 +151,10 @@ def main():
     now = datetime.now(TZ)
     start = int(cfg.get('GIO_BAT_DAU', '5') or 5)
     end = int(cfg.get('GIO_KET_THUC', '21') or 21)
-    if not (start <= now.hour < end):
-        print(f'Ngoài khung giờ đăng {start}h-{end}h (hiện {now:%H:%M}), bỏ qua lượt này.')
+    limit, only_row = run_opts()
+    print(f'Lượt {"tay (Đẩy ngay)" if MANUAL else "tự động"}: tối đa {limit} sản phẩm' + (f', chỉ dòng {only_row}' if only_row else ''), flush=True)
+    if not MANUAL and not (start <= now.hour < end):
+        print(f'Ngoài khung giờ đăng {start}h-{end}h (hiện {now:%H:%M}), bỏ qua lượt tự động này.')
         return
     gap = min(int(cfg.get('GIAN_CACH_GIAY', '30') or 30), 60)
     sites = {}
@@ -153,8 +168,10 @@ def main():
     rows = vals(PRODUCT_SHEET, 'Nhap_Nhanh!A2:F1000')
     done_this_run = 0
     for i, row in enumerate(rows, 2):
-        if done_this_run >= MAX_PER_RUN:
+        if done_this_run >= limit:
             break
+        if only_row and i != only_row:
+            continue
         if len(row) < 4 or (len(row) > 5 and row[5].strip() in ('DONE', 'DA_DANG')):
             continue
         web, cat, name = row[0].strip(), row[1].strip(), row[2].strip()
@@ -173,7 +190,7 @@ def main():
             ex = requests.get(f'{base}/wp-json/wc/v3/products',
                               params={'search': name, 'per_page': 5},
                               auth=auth, timeout=30, headers=hdr).json()
-            link = None
+            link = None; provider = ''
             if isinstance(ex, list):
                 for p in ex:
                     if p.get('name', '').strip().lower() == name.lower():
@@ -184,6 +201,7 @@ def main():
                     set_cell(f'Nhap_Nhanh!F{i}', 'CHO_AI: hết key/quota, lượt sau tự thử lại')
                     print('CHO_AI row', i, flush=True)
                     continue
+                provider = content.get('_provider','') + ' ' + content.get('_model','')
                 cats = requests.get(f'{base}/wp-json/wc/v3/products/categories',
                                     params={'search': cat, 'per_page': 20},
                                     auth=auth, timeout=30, headers=hdr).json()
@@ -218,14 +236,14 @@ def main():
                                body={'values': [[web, cat, name, slug(name).upper()[:40],
                                                  price, '', img, '', '', '', name,
                                                  'DONE', link, '']]}).execute()
-            sh.values().append(spreadsheetId=PRODUCT_SHEET, range='LOG_SAN_PHAM!A:F',
+            sh.values().append(spreadsheetId=PRODUCT_SHEET, range='LOG_SAN_PHAM!A:G',
                                valueInputOption='RAW',
                                body={'values': [[now.strftime('%d/%m/%Y %H:%M'), web,
-                                                 slug(name).upper()[:40], name, 'DONE', link]]}).execute()
+                                                 slug(name).upper()[:40], name, 'DONE', link, provider]]}).execute()
             set_cell(f'Nhap_Nhanh!F{i}', 'DONE')
             done_this_run += 1
             print('DONE', name, link, flush=True)
-            if gap:
+            if gap and done_this_run < limit:
                 time.sleep(gap)
         except Exception as e:
             print('LOI', i, str(e)[:300], flush=True)
