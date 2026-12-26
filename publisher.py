@@ -1,46 +1,241 @@
-import os, re, unicodedata, requests
+"""Đăng sản phẩm WooCommerce tự động — hệ riêng của Thành Đạt LED.
+
+Chạy độc lập trên GitHub Actions (schedule 22,52 mỗi giờ) + Apps Script
+menu "Đăng sản phẩm > Đẩy ngay" gọi workflow_dispatch. Nội dung sản phẩm
+do Gemini/Groq viết, xoay vòng toàn bộ key trong tab API_Keys của Sheet
+đăng sản phẩm: key lỗi/hết quota thì chuyển key/nhà cung cấp khác ngay
+trong cùng lượt. Không phụ thuộc Muse.
+"""
+import html
+import json
+import os
+import re
+import time
+import unicodedata
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-import json
-PRODUCT_SHEET=os.environ['PRODUCT_SHEET_ID']; ARTICLE_SHEET=os.environ['ARTICLE_SHEET_ID']
-creds=service_account.Credentials.from_service_account_info(json.loads(os.environ['GOOGLE_SERVICE_ACCOUNT_JSON']),scopes=['https://www.googleapis.com/auth/spreadsheets'])
-sh=build('sheets','v4',credentials=creds).spreadsheets()
-def vals(sid,r): return sh.values().get(spreadsheetId=sid,range=r).execute().get('values',[])
+
+PRODUCT_SHEET = os.environ['PRODUCT_SHEET_ID']
+ARTICLE_SHEET = os.environ['ARTICLE_SHEET_ID']
+HOTLINE = '0986474671'
+MAX_PER_RUN = 6
+TZ = ZoneInfo('Asia/Ho_Chi_Minh')
+
+creds = service_account.Credentials.from_service_account_info(
+    json.loads(os.environ['GOOGLE_SERVICE_ACCOUNT_JSON']),
+    scopes=['https://www.googleapis.com/auth/spreadsheets'])
+sh = build('sheets', 'v4', credentials=creds).spreadsheets()
+
+
+def vals(sid, r):
+    return sh.values().get(spreadsheetId=sid, range=r).execute().get('values', [])
+
+
+def set_cell(rng, value):
+    sh.values().update(spreadsheetId=PRODUCT_SHEET, range=rng,
+                       valueInputOption='RAW', body={'values': [[value]]}).execute()
+
+
 def slug(s):
- s=unicodedata.normalize('NFD',s).encode('ascii','ignore').decode().lower(); return re.sub(r'[^a-z0-9]+','-',s).strip('-')[:80]
-sites={}
-for r in vals(ARTICLE_SHEET,'Cấu_hình!A2:Z'):
- if len(r)>5:
-  for k in r[:4]: sites[k.strip().replace('https://','').replace('http://','').rstrip('/').replace('/wp-json/wp/v2','')]=(r[2].strip(),r[4].strip(),r[5].strip())
-rows=vals(PRODUCT_SHEET,'Nhap_Nhanh!A2:F')
-for i,row in enumerate(rows,2):
- if len(row)<4 or (len(row)>5 and row[5].strip() in ('DONE','DA_DANG')): continue
- web,cat,name,img=row[0].strip(),row[1].strip(),row[2].strip(),row[3].split()[0]
- price=row[4].strip() if len(row)>4 else ''
- print('row',i,web,name,flush=True)
- try:
-  pass
- except Exception as e:
-  print('LOI',i,e,flush=True); continue
- if web not in sites:
-  sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:WEB {web} sites={list(sites)[:5]}']]}).execute(); continue
- base,user,pw=sites[web]; base=base if base.startswith('http') else 'https://'+base; auth=(user,pw)
- sku=slug(name).upper()[:40]
- # dedup by slug
- ex=requests.get(f'{base}/wp-json/wc/v3/products',params={'search':name},auth=auth,timeout=30,headers={'User-Agent':'Mozilla/5.0'}).json()
- if isinstance(ex,list) and ex:
-  link=ex[0]['permalink']
- else:
-  cats=requests.get(f'{base}/wp-json/wc/v3/products/categories',params={'search':cat,'per_page':20},auth=auth,timeout=30,headers={'User-Agent':'Mozilla/5.0'}).json(); cats=cats if isinstance(cats,list) else []
-  cid=next((c['id'] for c in cats if c['name'].lower()==cat.lower()),cats[0]['id'] if cats else None)
-  desc=f"<p><img src='{img}' alt='{name}' title='{name}' loading='lazy'></p><h2>Tổng quan</h2><p>{name} chính hãng, được Thành Đạt LED cung cấp cho dự án chiếu sáng.</p><h2>Thông số kỹ thuật</h2><p>{name}</p><h2>Ứng dụng</h2><p>Phù hợp hệ thống chiếu sáng LED công nghiệp và dân dụng.</p><h2>Liên hệ báo giá</h2><p>Hotline/Zalo: 0986.474.671. Địa chỉ: 938 đường Quang Trung, P. Yên Nghĩa, TP Hà Nội.</p>"
-  data={'name':name,'type':'simple','status':'publish','sku':sku,'description':desc,'short_description':f'{name}. Liên hệ báo giá: 0986.474.671.','images':[{'src':img,'alt':name,'name':name}]}
-  if cid: data['categories']=[{'id':cid}]
-  if price: data['regular_price']=re.sub(r'[^0-9]','',price)
-  r=requests.post(f'{base}/wp-json/wc/v3/products',json=data,auth=auth,timeout=90)
-  if r.status_code>=300:
-   print('ERR',i,r.text[:800],flush=True);sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[[f'LOI:{r.status_code}']]}).execute(); continue
-  link=r.json()['permalink']
- sh.values().append(spreadsheetId=PRODUCT_SHEET,range='San_Pham!A:N',valueInputOption='RAW',body={'values':[[web,cat,name,sku,price,'',img,'','','',name,'DONE',link,'']]}).execute()
- sh.values().update(spreadsheetId=PRODUCT_SHEET,range=f'Nhap_Nhanh!F{i}',valueInputOption='RAW',body={'values':[['DONE']]}).execute()
- print(name,link)
+    s = unicodedata.normalize('NFD', s).encode('ascii', 'ignore').decode().lower()
+    return re.sub(r'[^a-z0-9]+', '-', s).strip('-')[:80]
+
+
+def config():
+    cfg = {}
+    for r in vals(PRODUCT_SHEET, 'CONFIG!A2:B50'):
+        if len(r) > 1:
+            cfg[r[0].strip()] = r[1].strip()
+    return cfg
+
+
+def load_keys():
+    keys = []
+    for i, r in enumerate(vals(PRODUCT_SHEET, 'API_Keys!A2:H500'), 2):
+        if len(r) < 4 or not r[2].strip():
+            continue
+        status = r[6].strip() if len(r) > 6 else ''
+        if status.lower() in ('hết quota', 'lỗi', 'tạm dừng', 'tat', 'off'):
+            continue
+        keys.append({'row': i, 'provider': r[1].strip().lower(),
+                     'key': r[2].strip(), 'model': r[3].strip(),
+                     'used': int(re.sub(r'\D', '', r[5]) or 0) if len(r) > 5 else 0})
+    keys.sort(key=lambda k: k['used'])
+    return keys
+
+
+def mark_key(k, quota=False):
+    try:
+        set_cell(f"API_Keys!F{k['row']}", str(k['used'] + 1))
+        if quota:
+            set_cell(f"API_Keys!G{k['row']}", 'Hết quota')
+    except Exception as e:
+        print('mark_key loi', e, flush=True)
+
+
+PROMPT = """Bạn là biên tập viên sản phẩm đèn LED của Thành Đạt LED. Viết nội dung trang sản phẩm WooCommerce bằng tiếng Việt có dấu cho sản phẩm sau:
+- Tên: {name}
+- Danh mục: {cat}
+- Giá: {price}
+
+Yêu cầu bắt buộc:
+- Chỉ dùng thông tin có trong tên/danh mục; TUYỆT ĐỐI không bịa thông số (lumen, CRI, kích thước, bảo hành...) nếu tên không ghi. Thông số chưa rõ thì viết "xác nhận khi báo giá".
+- Giá trống/Liên hệ thì ghi "Liên hệ báo giá", không tự đặt giá.
+- Không nhắc nhà cung cấp, mã nhà cung cấp hay chiết khấu.
+- Hotline/Zalo duy nhất: 0986474671.
+
+Trả về đúng JSON (không markdown) với 2 trường:
+{{"short": "mô tả ngắn 2-3 câu, có CTA Zalo 0986474671",
+  "desc": "HTML gồm <h2>Tổng quan</h2>, <h2>Thông số kỹ thuật</h2> (bảng <table> chỉ gồm thông tin chắc chắn từ tên), <h2>Ứng dụng</h2>, <h2>Cách chọn đúng sản phẩm</h2>, <h2>Câu hỏi thường gặp</h2> (3-4 câu hỏi/đáp), <h2>Liên hệ báo giá</h2> kèm Zalo 0986474671"}}"""
+
+
+def call_ai(keys, name, cat, price):
+    prompt = PROMPT.format(name=name, cat=cat, price=price or 'Liên hệ báo giá')
+    for k in keys:
+        try:
+            if k['provider'] == 'gemini':
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{k['model']}:generateContent",
+                    headers={'x-goog-api-key': k['key']},
+                    json={'contents': [{'parts': [{'text': prompt}]}],
+                          'generationConfig': {'temperature': 0.4}},
+                    timeout=90)
+                if r.status_code == 429:
+                    mark_key(k, quota=True); continue
+                r.raise_for_status()
+                text = r.json()['candidates'][0]['content']['parts'][0]['text']
+            elif k['provider'] == 'groq':
+                r = requests.post(
+                    'https://api.groq.com/openai/v1/chat/completions',
+                    headers={'Authorization': f"Bearer {k['key']}"},
+                    json={'model': k['model'], 'temperature': 0.4,
+                          'messages': [{'role': 'user', 'content': prompt}]},
+                    timeout=90)
+                if r.status_code == 429:
+                    mark_key(k, quota=True); continue
+                r.raise_for_status()
+                text = r.json()['choices'][0]['message']['content']
+            else:
+                continue
+            m = re.search(r'\{.*\}', text, re.S)
+            data = json.loads(m.group(0))
+            if data.get('desc') and data.get('short'):
+                mark_key(k)
+                print(f"AI ok {k['provider']} {k['model']}", flush=True)
+                return data
+        except Exception as e:
+            print(f"AI loi {k['provider']} row{k['row']}: {str(e)[:200]}", flush=True)
+            continue
+    return None
+
+
+def main():
+    cfg = config()
+    now = datetime.now(TZ)
+    start = int(cfg.get('GIO_BAT_DAU', '5') or 5)
+    end = int(cfg.get('GIO_KET_THUC', '21') or 21)
+    if not (start <= now.hour < end):
+        print(f'Ngoài khung giờ đăng {start}h-{end}h (hiện {now:%H:%M}), bỏ qua lượt này.')
+        return
+    gap = min(int(cfg.get('GIAN_CACH_GIAY', '30') or 30), 60)
+    sites = {}
+    for r in vals(ARTICLE_SHEET, 'Cấu_hình!A2:Z'):
+        if len(r) > 5:
+            for key in r[:4]:
+                k = key.strip().replace('https://', '').replace('http://', '').rstrip('/').replace('/wp-json/wp/v2', '')
+                sites[k] = (r[2].strip(), r[4].strip(), r[5].strip())
+    keys = load_keys()
+    print(f'Key khả dụng: {len(keys)}', flush=True)
+    rows = vals(PRODUCT_SHEET, 'Nhap_Nhanh!A2:F1000')
+    done_this_run = 0
+    for i, row in enumerate(rows, 2):
+        if done_this_run >= MAX_PER_RUN:
+            break
+        if len(row) < 4 or (len(row) > 5 and row[5].strip() in ('DONE', 'DA_DANG')):
+            continue
+        web, cat, name = row[0].strip(), row[1].strip(), row[2].strip()
+        img = row[3].split()[0] if row[3].split() else ''
+        price = row[4].strip() if len(row) > 4 else ''
+        print('row', i, web, name, flush=True)
+        try:
+            if web not in sites:
+                set_cell(f'Nhap_Nhanh!F{i}', f'LOI:WEB {web}')
+                continue
+            base, user, pw = sites[web]
+            base = base if base.startswith('http') else 'https://' + base
+            base = base.rstrip('/').replace('/wp-json/wp/v2', '')
+            auth = (user, pw)
+            hdr = {'User-Agent': 'Mozilla/5.0'}
+            ex = requests.get(f'{base}/wp-json/wc/v3/products',
+                              params={'search': name, 'per_page': 5},
+                              auth=auth, timeout=30, headers=hdr).json()
+            link = None
+            if isinstance(ex, list):
+                for p in ex:
+                    if p.get('name', '').strip().lower() == name.lower():
+                        link = p['permalink']; break
+            if not link:
+                content = call_ai(keys, name, cat, price)
+                if not content:
+                    set_cell(f'Nhap_Nhanh!F{i}', 'CHO_AI: hết key/quota, lượt sau tự thử lại')
+                    print('CHO_AI row', i, flush=True)
+                    continue
+                cats = requests.get(f'{base}/wp-json/wc/v3/products/categories',
+                                    params={'search': cat, 'per_page': 20},
+                                    auth=auth, timeout=30, headers=hdr).json()
+                cats = cats if isinstance(cats, list) else []
+                cid = next((c['id'] for c in cats if c['name'].lower() == cat.lower()), None)
+                if cid is None and cat:
+                    cr = requests.post(f'{base}/wp-json/wc/v3/products/categories',
+                                       json={'name': cat}, auth=auth, timeout=30, headers=hdr)
+                    if cr.status_code < 300:
+                        cid = cr.json().get('id')
+                desc = (f"<p><img src='{html.escape(img)}' alt='{html.escape(name)}' "
+                        f"title='{html.escape(name)}' loading='lazy'></p>" + content['desc'])
+                data = {'name': name, 'type': 'simple',
+                        'status': cfg.get('TRANG_THAI_DANG', 'publish') or 'publish',
+                        'sku': slug(name).upper()[:40],
+                        'description': desc, 'short_description': content['short'],
+                        'images': [{'src': img, 'alt': name, 'name': name}] if img else []}
+                if cid:
+                    data['categories'] = [{'id': cid}]
+                digits = re.sub(r'[^0-9]', '', price)
+                if digits:
+                    data['regular_price'] = digits
+                r = requests.post(f'{base}/wp-json/wc/v3/products', json=data,
+                                  auth=auth, timeout=90, headers=hdr)
+                if r.status_code >= 300:
+                    print('ERR', i, r.text[:500], flush=True)
+                    set_cell(f'Nhap_Nhanh!F{i}', f'LOI:{r.status_code} lượt sau tự thử lại')
+                    continue
+                link = r.json()['permalink']
+            sh.values().append(spreadsheetId=PRODUCT_SHEET, range='San_Pham!A:N',
+                               valueInputOption='RAW',
+                               body={'values': [[web, cat, name, slug(name).upper()[:40],
+                                                 price, '', img, '', '', '', name,
+                                                 'DONE', link, '']]}).execute()
+            sh.values().append(spreadsheetId=PRODUCT_SHEET, range='LOG_SAN_PHAM!A:F',
+                               valueInputOption='RAW',
+                               body={'values': [[now.strftime('%d/%m/%Y %H:%M'), web,
+                                                 slug(name).upper()[:40], name, 'DONE', link]]}).execute()
+            set_cell(f'Nhap_Nhanh!F{i}', 'DONE')
+            done_this_run += 1
+            print('DONE', name, link, flush=True)
+            if gap:
+                time.sleep(gap)
+        except Exception as e:
+            print('LOI', i, str(e)[:300], flush=True)
+            try:
+                set_cell(f'Nhap_Nhanh!F{i}', f'LOI:{str(e)[:120]} lượt sau tự thử lại')
+            except Exception:
+                pass
+            continue
+    print(f'Xong lượt: DONE {done_this_run} sản phẩm.')
+
+
+if __name__ == '__main__':
+    main()
