@@ -28,12 +28,14 @@ MANUAL = EVENT in ('workflow_dispatch','push')  # Đẩy ngay tay: chạy luôn,
 def run_opts():
     limit=int(os.environ.get('INPUT_LIMIT') or MAX_PER_RUN)
     only=int(os.environ.get('INPUT_ONLY_ROW') or 0)
-    if EVENT=='push' and os.path.exists('run-now.txt'):
+    if os.path.exists('run-now.txt'):
         for line in open('run-now.txt'):
             if '=' in line:
                 kk,vv=line.strip().split('=',1)
                 if kk=='limit': limit=int(vv or limit)
                 if kk=='row': only=int(vv or 0)
+                if kk=='date' and vv.strip()!=datetime.now(TZ).strftime('%Y-%m-%d'):
+                    return max(1,min(int(os.environ.get('INPUT_LIMIT') or MAX_PER_RUN),MAX_PER_RUN)), int(os.environ.get('INPUT_ONLY_ROW') or 0)
     return max(1,min(limit,MAX_PER_RUN)), only
 TZ = ZoneInfo('Asia/Ho_Chi_Minh')
 
@@ -152,8 +154,9 @@ def main():
     start = int(cfg.get('GIO_BAT_DAU', '5') or 5)
     end = int(cfg.get('GIO_KET_THUC', '21') or 21)
     limit, only_row = run_opts()
-    print(f'Lượt {"tay (Đẩy ngay)" if MANUAL else "tự động"}: tối đa {limit} sản phẩm' + (f', chỉ dòng {only_row}' if only_row else ''), flush=True)
-    if not MANUAL and not (start <= now.hour < end):
+    manual = MANUAL or bool(only_row)
+    print(f'Lượt {"tay (Đẩy ngay)" if manual else "tự động"}: tối đa {limit} sản phẩm' + (f', chỉ dòng {only_row}' if only_row else ''), flush=True)
+    if not manual and not (start <= now.hour < end):
         print(f'Ngoài khung giờ đăng {start}h-{end}h (hiện {now:%H:%M}), bỏ qua lượt tự động này.')
         return
     gap = min(int(cfg.get('GIAN_CACH_GIAY', '30') or 30), 60)
