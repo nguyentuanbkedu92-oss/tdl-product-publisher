@@ -1,6 +1,15 @@
 name: Dang san pham TDL
 on:
   workflow_dispatch:
+    inputs:
+      limit:
+        description: 'So san pham toi da trong luot tay'
+        default: '6'
+      only_row:
+        description: 'Chi xu ly dong Nhap_Nhanh nay (0 = tat ca)'
+        default: '0'
+  push:
+    paths: ['run-now.txt']
   schedule:
     - cron: '22,52 * * * *'
 concurrency: tdl-products
@@ -17,3 +26,5 @@ jobs:
           PRODUCT_SHEET_ID: ${{ secrets.PRODUCT_SHEET_ID }}
           ARTICLE_SHEET_ID: ${{ secrets.ARTICLE_SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          INPUT_LIMIT: ${{ inputs.limit }}
+          INPUT_ONLY_ROW: ${{ inputs.only_row }}
