@@ -1,7 +1,9 @@
 """Đăng sản phẩm WooCommerce tự động — hệ riêng của Thành Đạt LED.
 
-Chạy độc lập trên GitHub Actions (schedule 22,52 mỗi giờ) + Apps Script
-menu "Đăng sản phẩm > Đẩy ngay" gọi workflow_dispatch. Nội dung sản phẩm
+Chạy độc lập trên GitHub Actions: đồng hồ Apps Script gắn Sheet gọi
+workflow_dispatch mỗi 30 phút (5h-21h VN), GitHub schedule 22,52 mỗi giờ
+giữ làm dự phòng, menu "Đăng sản phẩm > Đẩy ngay" chạy tay ngoài khung.
+Nội dung sản phẩm
 do Gemini/Groq viết, xoay vòng toàn bộ key trong tab API_Keys của Sheet
 đăng sản phẩm: key lỗi/hết quota thì chuyển key/nhà cung cấp khác ngay
 trong cùng lượt. Không phụ thuộc Muse.
@@ -52,6 +54,19 @@ def vals(sid, r):
 def set_cell(rng, value):
     sh.values().update(spreadsheetId=PRODUCT_SHEET, range=rng,
                        valueInputOption='RAW', body={'values': [[value]]}).execute()
+
+
+def log_error(web, name, err):
+    """Ghi 1 dòng LOI vào LOG_SAN_PHAM; lỗi ghi log không làm sập lượt."""
+    try:
+        sh.values().append(
+            spreadsheetId=PRODUCT_SHEET, range='LOG_SAN_PHAM!A:H',
+            valueInputOption='RAW',
+            body={'values': [[datetime.now(TZ).strftime('%d/%m/%Y %H:%M'), web,
+                              slug(name).upper()[:40] if name else '', name,
+                              'LOI', str(err)[:300], '', '']]}).execute()
+    except Exception as e:
+        print('log_error loi', e, flush=True)
 
 
 def slug(s):
@@ -148,6 +163,26 @@ def call_ai(keys, name, cat, price):
     return None
 
 
+def woo(method, url, **kw):
+    """Gọi WooCommerce có thử lại khi hosting chập kết nối (GitHub runner)."""
+    kw.setdefault('timeout', 60)
+    kw.setdefault('headers', {'User-Agent': 'Mozilla/5.0'})
+    last = None
+    for attempt, wait in enumerate((0, 5, 15, 30)):
+        if wait:
+            time.sleep(wait)
+        try:
+            r = requests.request(method, url, **kw)
+            if r.status_code in (502, 503, 504) and attempt < 3:
+                print(f'Woo {r.status_code}, thử lại {attempt + 1}/3', flush=True)
+                continue
+            return r
+        except requests.RequestException as e:
+            last = e
+            print(f'Woo lỗi kết nối, thử lại {attempt + 1}/3: {str(e)[:160]}', flush=True)
+    raise last
+
+
 def main():
     cfg = config()
     now = datetime.now(TZ)
@@ -169,8 +204,15 @@ def main():
     keys = load_keys()
     print(f'Key khả dụng: {len(keys)}', flush=True)
     rows = vals(PRODUCT_SHEET, 'Nhap_Nhanh!A2:F1000')
+    # Dòng trống/CHO_NHAN_DIEN/CHO_AI xử lý trước; dòng LOI cũ thử lại sau
+    # cùng lượt để lỗi kết nối của web cũ không chặn sản phẩm mới phía sau.
+    def queue_priority(item):
+        row = item[1]
+        status = row[5].strip() if len(row) > 5 else ''
+        return 1 if status.upper().startswith('LOI') else 0
+    ordered = sorted(enumerate(rows, 2), key=lambda it: (queue_priority(it), it[0]))
     done_this_run = 0
-    for i, row in enumerate(rows, 2):
+    for i, row in ordered:
         if done_this_run >= limit:
             break
         if only_row and i != only_row:
@@ -184,16 +226,16 @@ def main():
         try:
             if web not in sites:
                 set_cell(f'Nhap_Nhanh!F{i}', f'LOI:WEB {web}')
+                log_error(web, name, f'WEB khong khop cau hinh: {web}')
                 continue
             base, user, pw = sites[web]
             base = base if base.startswith('http') else 'https://' + base
             base = base.rstrip('/').replace('/wp-json/wp/v2', '')
             auth = (user, pw)
             hdr = {'User-Agent': 'Mozilla/5.0'}
-            ex = requests.get(f'{base}/wp-json/wc/v3/products',
-                              params={'search': name, 'per_page': 5},
-                              auth=auth, timeout=30, headers=hdr).json()
-            link = None; provider = ''
+            ex = woo('GET', f'{base}/wp-json/wc/v3/products',
+                     params={'search': name, 'per_page': 5}, auth=auth).json()
+            link = None; provider = ''; model = ''
             if isinstance(ex, list):
                 for p in ex:
                     if p.get('name', '').strip().lower() == name.lower():
@@ -204,15 +246,15 @@ def main():
                     set_cell(f'Nhap_Nhanh!F{i}', 'CHO_AI: hết key/quota, lượt sau tự thử lại')
                     print('CHO_AI row', i, flush=True)
                     continue
-                provider = content.get('_provider','') + ' ' + content.get('_model','')
-                cats = requests.get(f'{base}/wp-json/wc/v3/products/categories',
-                                    params={'search': cat, 'per_page': 20},
-                                    auth=auth, timeout=30, headers=hdr).json()
+                provider = content.get('_provider','')
+                model = content.get('_model','')
+                cats = woo('GET', f'{base}/wp-json/wc/v3/products/categories',
+                           params={'search': cat, 'per_page': 20}, auth=auth).json()
                 cats = cats if isinstance(cats, list) else []
                 cid = next((c['id'] for c in cats if c['name'].lower() == cat.lower()), None)
                 if cid is None and cat:
-                    cr = requests.post(f'{base}/wp-json/wc/v3/products/categories',
-                                       json={'name': cat}, auth=auth, timeout=30, headers=hdr)
+                    cr = woo('POST', f'{base}/wp-json/wc/v3/products/categories',
+                             json={'name': cat}, auth=auth)
                     if cr.status_code < 300:
                         cid = cr.json().get('id')
                 desc = (f"<p><img src='{html.escape(img)}' alt='{html.escape(name)}' "
@@ -227,11 +269,11 @@ def main():
                 digits = re.sub(r'[^0-9]', '', price)
                 if digits:
                     data['regular_price'] = digits
-                r = requests.post(f'{base}/wp-json/wc/v3/products', json=data,
-                                  auth=auth, timeout=90, headers=hdr)
+                r = woo('POST', f'{base}/wp-json/wc/v3/products', json=data, auth=auth)
                 if r.status_code >= 300:
                     print('ERR', i, r.text[:500], flush=True)
                     set_cell(f'Nhap_Nhanh!F{i}', f'LOI:{r.status_code} lượt sau tự thử lại')
+                    log_error(web, name, f'WooCommerce HTTP {r.status_code}: {r.text[:200]}')
                     continue
                 link = r.json()['permalink']
             sh.values().append(spreadsheetId=PRODUCT_SHEET, range='San_Pham!A:N',
@@ -239,10 +281,10 @@ def main():
                                body={'values': [[web, cat, name, slug(name).upper()[:40],
                                                  price, '', img, '', '', '', name,
                                                  'DONE', link, '']]}).execute()
-            sh.values().append(spreadsheetId=PRODUCT_SHEET, range='LOG_SAN_PHAM!A:G',
+            sh.values().append(spreadsheetId=PRODUCT_SHEET, range='LOG_SAN_PHAM!A:H',
                                valueInputOption='RAW',
-                               body={'values': [[now.strftime('%d/%m/%Y %H:%M'), web,
-                                                 slug(name).upper()[:40], name, 'DONE', link, provider]]}).execute()
+                               body={'values': [[datetime.now(TZ).strftime('%d/%m/%Y %H:%M'), web,
+                                                 slug(name).upper()[:40], name, 'DONE', link, provider, model]]}).execute()
             set_cell(f'Nhap_Nhanh!F{i}', 'DONE')
             done_this_run += 1
             print('DONE', name, link, flush=True)
@@ -254,6 +296,7 @@ def main():
                 set_cell(f'Nhap_Nhanh!F{i}', f'LOI:{str(e)[:120]} lượt sau tự thử lại')
             except Exception:
                 pass
+            log_error(web, name, str(e)[:300])
             continue
     print(f'Xong lượt: DONE {done_this_run} sản phẩm.')
 
